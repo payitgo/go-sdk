@@ -159,7 +159,7 @@ func (s *RealtimeService) session(ctx context.Context, st *realtimeSession, l Li
 		return false, &RealtimeError{Message: err.Error()}
 	}
 
-	prefix := "4"         // a socket.io packet on the namespace: 4<type>/v1,<data>
+	prefix := "4"          // a socket.io packet on the namespace: 4<type>/v1,<data>
 	var why *RealtimeError // what payitgo said before ending the session (auth:error)
 	for {
 		packet, err := readPacket(ctx, conn, silence)

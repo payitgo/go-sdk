@@ -33,7 +33,7 @@ import (
 )
 
 // Version is this library's version, sent in the User-Agent.
-const Version = "0.9.0"
+const Version = "0.10.0"
 
 // defaultBaseURL is used when neither WithBaseURL nor PAYITGO_BASE_URL is set.
 const defaultBaseURL = "https://api.payitgo.co"
@@ -278,6 +278,7 @@ type Client struct {
 	PayoutBatches *PayoutBatchesService
 	PayoutWallets *PayoutWalletsService
 	Events        *EventsService
+	Relay         *RelayService
 	Realtime      *RealtimeService
 
 	apiKey        string
@@ -343,6 +344,7 @@ func NewClient(apiKey string, opts ...Option) (*Client, error) {
 	c.PayoutBatches = &PayoutBatchesService{c}
 	c.PayoutWallets = &PayoutWalletsService{c}
 	c.Events = &EventsService{c}
+	c.Relay = &RelayService{c}
 	c.Realtime = &RealtimeService{c}
 	return c, nil
 }

@@ -215,6 +215,30 @@ http.HandleFunc("/payitgo/ipn", func(w http.ResponseWriter, r *http.Request) {
 **Testing it.** `client.Webhooks.Test(ctx)` queues a signed `ping` event to the webhook's
 URL and returns its delivery (`400` when no URL is set).
 
+## Relay
+
+Keeping your current gateway? payitgo creates each payment there with your gateway's own API
+key, one per mode (a test key manages the test key, a live key the live one). Read the relay
+and set the key:
+
+```go
+relay, err := client.Relay.Get(ctx)
+// relay.Enabled, relay.Livemode, relay.URL ("https://api.payitgo.co/relay/v1"),
+// relay.Key: nil, or {Last4, SetAt, Next: nil or {Last4, UsableAt}}
+
+relay, err = client.Relay.SetKey(ctx, os.Getenv("GATEWAY_API_KEY")) // the same shape back
+if err == nil && relay.Key != nil && relay.Key.Next != nil {
+	log.Println("the new key takes over at", relay.Key.Next.UsableAt)
+}
+```
+
+Your gateway's key is never returned, only its last 4 characters (`Key` is `nil` while the mode
+has none). payitgo checks the key with your gateway first, and refuses one it does not accept
+(`400`). A new live key takes over a day later (`Key.Next.UsableAt`); the first live key and
+every test key are used at once. A read-only or storefront key gets `403`, and `502` means your
+gateway did not answer the check: nothing was kept, try again. See
+[Keep your current gateway](https://api.payitgo.co/docs/relay).
+
 ## Follow payments live
 
 Show a payment moving while the customer watches: `client.Realtime.Listen` keeps one
@@ -485,6 +509,8 @@ client.Webhooks.ConstructEvent(body, header, secret)
 payitgo.ConstructEvent(body, header, secret)        // 5-minute tolerance, no client needed
 payitgo.ConstructEventWithTolerance(body, header, secret, tolerance)
 client.Events.List(ctx, &payitgo.EventListParams{Types: []string{"payout_item.*"}, After: lastID}) // *EventPage: Events, HasMore
+client.Relay.Get(ctx)                             // *Relay{Enabled, Livemode, URL, Key: nil or {Last4, SetAt, Next}}
+client.Relay.SetKey(ctx, key)                     // *Relay: your gateway's key (only its last 4 come back)
 event.Payment(); event.PayoutBatch(); event.PayoutItem(); event.PayoutWithdrawal() // decode event.Data
 event.PayoutSchedule(); event.PayoutScheduleFunding()                             // payout_schedule.* events
 client.Realtime.Listen(ctx, payitgo.Listener{Payment: fn, Connected: fn, Disconnected: fn}) // every payment change, live, until ctx ends

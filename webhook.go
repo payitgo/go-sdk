@@ -344,3 +344,72 @@ func (s *WebhooksService) ConstructEvent(payload []byte, signatureHeader string,
 	}
 	return ConstructEvent(payload, signatureHeader, key)
 }
+
+// ── The relay: keeping your current gateway ──────────────────────────────────
+
+// RelayKeyNext is a live gateway key waiting to take over from the one in use.
+type RelayKeyNext struct {
+	// Last4 is the last 4 characters of the waiting key.
+	Last4 string `json:"last4"`
+	// UsableAt is when the waiting key takes over.
+	UsableAt time.Time `json:"usable_at"`
+}
+
+// RelayKey is your gateway's API key for the mode, as payitgo keeps it:
+// sealed, never returned, only its last 4 characters.
+type RelayKey struct {
+	Last4 string    `json:"last4"`
+	SetAt time.Time `json:"set_at"`
+	// Next is set only while a live replacement key waits to take over (a
+	// new live key is used a day after it is set); nil otherwise.
+	Next *RelayKeyNext `json:"next,omitempty"`
+}
+
+// Relay is the relay of the key's mode: the address your integration calls
+// in place of your gateway's, and your gateway's key as payitgo holds it. A
+// test key has the test mode, a live key the live one.
+type Relay struct {
+	// Enabled is true when payitgo turned the relay on for your account.
+	Enabled bool `json:"enabled"`
+	// Livemode is the mode read: your key's.
+	Livemode bool `json:"livemode"`
+	// URL is the relay address your integration calls.
+	URL string `json:"url"`
+	// Key is your gateway's key in use for the mode; nil while the mode has
+	// none.
+	Key *RelayKey `json:"key"`
+}
+
+// RelayService reads the relay of the key's mode and sets your gateway's key:
+// a test key manages the test key, a live key the live one. Any key of the
+// account but a storefront's reads it; setting the key takes a full-access
+// key (a read-only or storefront key gets an *Error with Status 403).
+type RelayService struct{ c *Client }
+
+type relayReply struct {
+	Relay Relay `json:"relay"`
+}
+
+// Get returns the relay: its address, whether it is on, and your gateway's
+// key in use (its last 4 characters only; Key is nil while the mode has
+// none).
+func (s *RelayService) Get(ctx context.Context) (*Relay, error) {
+	var out relayReply
+	return &out.Relay, s.c.do(ctx, http.MethodGet, "/v1/relay", nil, &out, true)
+}
+
+// SetKey sets your gateway's API key for the mode. payitgo checks it with
+// your gateway first: a key your gateway does not accept, or one that is not
+// a key, is refused (an *Error with Status 400) and nothing changes; if your
+// gateway does not answer the check, Status 502. A new live key takes over a
+// day later (Key.Next says when); the first live key and every test key are
+// used at once. Safe to retry. An empty key is an *Error with Status 400,
+// sent nowhere; the key is never put in an error.
+func (s *RelayService) SetKey(ctx context.Context, key string) (*Relay, error) {
+	if strings.TrimSpace(key) == "" {
+		return nil, &Error{Status: http.StatusBadRequest, Message: "key is required"}
+	}
+	var out relayReply
+	body := map[string]string{"key": key}
+	return &out.Relay, s.c.do(ctx, http.MethodPut, "/v1/relay/key", body, &out, true)
+}

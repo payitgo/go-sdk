@@ -255,6 +255,118 @@ func TestWebhooksErrors(t *testing.T) {
 	}
 }
 
+// ── The relay, against a fake gateway ───────────────────────────────────────
+
+const (
+	// A gateway key as a merchant would paste it: it must never come back or
+	// be named in an error.
+	testGatewayKey = "GW-AAAA-BBBB-CCCC-5678"
+	testRelay      = `{"enabled":true,"livemode":true,"url":"https://api.payitgo.co/relay/v1","key":{"last4":"5678","set_at":"2026-12-01T09:30:00Z","next":{"last4":"9abc","usable_at":"2026-12-15T10:00:00Z"}}}`
+)
+
+func TestRelayGet(t *testing.T) {
+	c, rec := fakeGateway(t, http.StatusOK, `{"relay":`+testRelay+`}`)
+	r, err := c.Relay.Get(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.method != http.MethodGet || rec.path != "/v1/relay" || rec.auth != "Bearer "+testKey || rec.body != nil {
+		t.Errorf("request %+v", rec)
+	}
+	if !r.Enabled || !r.Livemode || r.URL != "https://api.payitgo.co/relay/v1" || r.Key == nil {
+		t.Fatalf("relay %+v", r)
+	}
+	if r.Key.Last4 != "5678" || !r.Key.SetAt.Equal(time.Date(2026, 12, 1, 9, 30, 0, 0, time.UTC)) {
+		t.Errorf("key %+v", r.Key)
+	}
+	if r.Key.Next == nil || r.Key.Next.Last4 != "9abc" || !r.Key.Next.UsableAt.Equal(time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)) {
+		t.Errorf("next %+v", r.Key.Next)
+	}
+}
+
+func TestRelayGetKeyShapes(t *testing.T) {
+	// A key with no waiting replacement has no Next.
+	c, _ := fakeGateway(t, http.StatusOK, `{"relay":{"enabled":true,"livemode":false,"url":"https://api.payitgo.co/relay/v1","key":{"last4":"5678","set_at":"2026-12-01T09:30:00Z"}}}`)
+	r, err := c.Relay.Get(context.Background())
+	if err != nil || r.Key == nil || r.Key.Last4 != "5678" || r.Key.Next != nil || r.Livemode {
+		t.Errorf("kept: %+v %v", r, err)
+	}
+	// A mode with no gateway key has a nil Key.
+	c, _ = fakeGateway(t, http.StatusOK, `{"relay":{"enabled":false,"livemode":false,"url":"https://api.payitgo.co/relay/v1","key":null}}`)
+	r, err = c.Relay.Get(context.Background())
+	if err != nil || r.Key != nil || r.Enabled {
+		t.Errorf("none: %+v %v", r, err)
+	}
+}
+
+func TestRelaySetKey(t *testing.T) {
+	c, rec := fakeGateway(t, http.StatusOK, `{"relay":`+testRelay+`}`)
+	r, err := c.Relay.SetKey(context.Background(), testGatewayKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.method != http.MethodPut || rec.path != "/v1/relay/key" || rec.auth != "Bearer "+testKey || rec.contentType != "application/json" {
+		t.Errorf("request %+v", rec)
+	}
+	if want := map[string]any{"key": testGatewayKey}; !reflect.DeepEqual(rec.body, want) {
+		t.Errorf("body %v, want %v", rec.body, want)
+	}
+	if r.Key == nil || r.Key.Last4 != "5678" || r.Key.Next == nil || r.Key.Next.Last4 != "9abc" || r.Key.Next.UsableAt.IsZero() {
+		t.Errorf("relay %+v", r)
+	}
+}
+
+func TestRelaySetKeyNeedsKey(t *testing.T) {
+	c, rec := fakeGateway(t, http.StatusOK, `{"relay":`+testRelay+`}`)
+	for _, key := range []string{"", "   "} {
+		r, err := c.Relay.SetKey(context.Background(), key)
+		var perr *Error
+		if !errors.As(err, &perr) || perr.Status != http.StatusBadRequest || perr.Message != "key is required" || r != nil {
+			t.Errorf("%q: relay %+v err %v", key, r, err)
+		}
+	}
+	if rec.method != "" {
+		t.Errorf("sent %+v", rec)
+	}
+}
+
+func TestRelayErrors(t *testing.T) {
+	cases := []struct {
+		status  int
+		message string
+		call    func(*Client) error
+	}{
+		{http.StatusForbidden, "a read-only key cannot change the relay", func(c *Client) error {
+			_, err := c.Relay.SetKey(context.Background(), testGatewayKey)
+			return err
+		}},
+		{http.StatusForbidden, "a storefront's key cannot read the relay", func(c *Client) error {
+			_, err := c.Relay.Get(context.Background())
+			return err
+		}},
+		{http.StatusBadRequest, "your gateway did not accept the key", func(c *Client) error {
+			_, err := c.Relay.SetKey(context.Background(), testGatewayKey)
+			return err
+		}},
+		{http.StatusBadGateway, "your gateway did not answer: try again in a moment", func(c *Client) error {
+			_, err := c.Relay.SetKey(context.Background(), testGatewayKey)
+			return err
+		}},
+	}
+	for _, tc := range cases {
+		reply, _ := json.Marshal(map[string]string{"error": tc.message})
+		c, _ := fakeGateway(t, tc.status, string(reply))
+		var perr *Error
+		err := tc.call(c)
+		if !errors.As(err, &perr) || perr.Status != tc.status || perr.Message != tc.message {
+			t.Errorf("%d: err %v", tc.status, err)
+		}
+		if err != nil && strings.Contains(err.Error(), testGatewayKey) {
+			t.Errorf("%d: the error names the key: %v", tc.status, err)
+		}
+	}
+}
+
 func TestPaymentsCreateWebhookURL(t *testing.T) {
 	const reply = `{"id":"pay_1","order_id":"ORD-1","status":"pending","webhook_url":"https://shop.example/own"}`
 	cases := []struct {
